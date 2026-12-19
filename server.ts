@@ -37,8 +37,12 @@ function urlDatabaseConfig() {
   } catch { return null; }
 }
 const configuredUrl = urlDatabaseConfig();
-const useDbFields = Boolean(process.env.DB_USER && process.env.DB_NAME && (process.env.DB_PASS || process.env.DB_PASSWORD));
-console.info('Flow DB configuration: ' + (useDbFields ? 'fields' : configuredUrl ? 'connection URL' : 'not available'));
+const hasDbFields = Boolean(process.env.DB_USER && process.env.DB_NAME && (process.env.DB_PASS || process.env.DB_PASSWORD));
+const configuredDb = 'u434794329_flowpc';
+const configuredDbUser = 'u434794329_adminflowpc';
+const useHostedUrl = configuredUrl?.user === configuredDbUser && configuredUrl.database === configuredDb;
+const useDbFields = hasDbFields && !useHostedUrl;
+console.info('Flow DB configuration: ' + (useHostedUrl ? 'assigned database URL' : useDbFields ? (process.env.DB_USER === configuredDbUser && process.env.DB_NAME === configuredDb ? 'assigned database fields' : 'fields do not match assigned database') : configuredUrl ? 'connection URL does not match assigned database' : 'not available'));
 const pool: Pool = mysql.createPool({
   ...(useDbFields || !configuredUrl ? {
     host: process.env.DB_HOST || '127.0.0.1',
