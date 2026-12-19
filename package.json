@@ -39,4 +39,11 @@
     "tsx": "^4.21.0",
     "typescript": "~5.8.2"
   }
+  {
+  "name": "your-app",
+  "dependencies": {
+    "next": "^14.0.0",
+    "react": "^18.0.0",
+    "mysql2": "^3.11.0"
+  }
 }
