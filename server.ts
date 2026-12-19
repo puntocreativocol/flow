@@ -20,12 +20,33 @@ const PORT = Number(process.env.PORT || 3001);
 const UPLOAD_DIR = path.resolve(process.cwd(), process.env.UPLOAD_DIR || 'storage/uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
+// Accept Hostinger's connection URL as well as the individual DB settings.
+function urlDatabaseConfig() {
+  try {
+    const url = new URL(process.env.DATABASE_URL || '');
+    if (url.protocol !== 'mysql:' || !url.hostname || !url.username || !url.password) return null;
+    const database = decodeURIComponent(url.pathname.slice(1));
+    if (!database) return null;
+    return {
+      host: url.hostname,
+      port: Number(url.port || 3306),
+      database,
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+    };
+  } catch { return null; }
+}
+const configuredUrl = urlDatabaseConfig();
+const useDbFields = Boolean(process.env.DB_USER && process.env.DB_NAME && (process.env.DB_PASS || process.env.DB_PASSWORD));
+console.info('Flow DB configuration: ' + (useDbFields ? 'fields' : configuredUrl ? 'connection URL' : 'not available'));
 const pool: Pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  database: process.env.DB_NAME || 'punto_creativo_flow',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASS || '',
+  ...(useDbFields || !configuredUrl ? {
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT || 3306),
+    database: process.env.DB_NAME || 'punto_creativo_flow',
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASS || process.env.DB_PASSWORD || '',
+  } : configuredUrl),
   waitForConnections: true,
   connectionLimit: 10,
   charset: 'utf8mb4',
@@ -201,7 +222,7 @@ app.get('/api/health', async (_req, res) => {
     await pool.query('SELECT 1');
     res.json({ ok: true, engine: 'node', db: true });
   } catch (err) {
-    res.status(500).json({ ok: false, engine: 'node', db: false, error: err instanceof Error ? err.message : 'DB error' });
+    res.status(500).json({ ok: false, engine: 'node', db: false, error: 'Base de datos no disponible' });
   }
 });
 
@@ -875,6 +896,107 @@ app.post('/api/settings/test-email', requireAuth, requirePerm('settings'), async
     '<p>El servicio de correo SMTP está configurado correctamente.</p>',
   );
   res.status(result.sent ? 200 : 400).json(result);
+});
+
+
+/* Temporary, single-use first-owner activation for the pending Flow account. */
+const firstOwnerExpires = Date.parse('2026-12-19T13:15:00Z');
+const firstOwnerDigest = Buffer.from('a481b5c3f0ef9fff3b37d4b679b0e4df7c39521b9450e647435d02d068d96fbe', 'hex');
+const firstOwnerEmail = 'hola@puntocreativo.co';
+const firstOwnerPending = '!not-activated';
+
+app.get('/activar-cuenta', (_req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
+  if (Date.now() >= firstOwnerExpires) {
+    return res.status(410).type('text').send('El enlace de activación venció.');
+  }
+  const nonce = crypto.randomBytes(18).toString('base64');
+  res.set('Content-Security-Policy', "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce + "'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  return res.type('html').send(`<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Activa tu cuenta · Punto Creativo Flow</title>
+<style nonce="${nonce}">*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#fff5ef;color:#241b17}main{max-width:460px;margin:10vh auto;padding:28px;background:white;border-radius:16px}label{display:block;margin:16px 0}input,button{width:100%;padding:12px;border-radius:8px;font:inherit}input{border:1px solid #9b877b}button{border:0;background:#b94310;color:white;font-weight:700;cursor:pointer}button:disabled{opacity:.55}a{color:#963709}</style></head>
+<body><main><h1>Activa tu cuenta de Flow</h1><p>Usa una contraseña única de al menos 14 caracteres.</p>
+<form id="setup" method="post">
+<label>Contraseña <input id="password" type="password" autocomplete="new-password" minlength="14" maxlength="72" required></label>
+<label>Confirma tu contraseña <input id="confirm" type="password" autocomplete="new-password" minlength="14" maxlength="72" required></label>
+<button id="submit" type="submit" disabled>Activar cuenta</button></form>
+<p id="status" role="status" aria-live="polite"></p><a id="login" href="/" hidden>Ir a iniciar sesión</a></main>
+<script nonce="${nonce}">
+const code = location.hash.slice(1);
+if (location.hash) history.replaceState(null, '', location.pathname);
+const form = document.getElementById('setup');
+const submit = document.getElementById('submit');
+const status = document.getElementById('status');
+const pw = document.getElementById('password');
+const confirm = document.getElementById('confirm');
+if (/^[A-Za-z0-9_-]{43}$/.test(code)) submit.disabled = false;
+else status.textContent = 'Abre el enlace completo de activación desde el mensaje privado.';
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (submit.disabled) return;
+  if (pw.value !== confirm.value) {
+    status.textContent = 'Las contraseñas no coinciden.';
+    return;
+  }
+  submit.disabled = true;
+  status.textContent = 'Activando…';
+  try {
+    const response = await fetch('/activar-cuenta', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ code, password:pw.value }), credentials:'omit', cache:'no-store' });
+    const result = await response.json();
+    if (response.ok) {
+      form.reset();
+      form.hidden = true;
+      status.textContent = 'Cuenta activada. Ya puedes iniciar sesión.';
+      document.getElementById('login').hidden = false;
+      return;
+    }
+    status.textContent = result.error || 'No se pudo activar la cuenta.';
+    if (response.status === 410 || response.status === 409) {
+      form.reset(); form.hidden = true; document.getElementById('login').hidden = false;
+      return;
+    }
+  } catch {
+    status.textContent = 'No se pudo confirmar la activación. Intenta iniciar sesión antes de volver a intentar.';
+    document.getElementById('login').hidden = false;
+  }
+  submit.disabled = false;
+});
+</script></body></html>`);
+});
+
+app.post('/activar-cuenta', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  if (Date.now() >= firstOwnerExpires) {
+    return res.status(410).json({ error: 'El enlace de activación venció.' });
+  }
+  if (req.get('origin') !== 'https://flow.puntocreativo.co' || !req.is('application/json')) {
+    return res.status(403).json({ error: 'Abre el enlace desde Flow.' });
+  }
+  const { code, password } = req.body || {};
+  if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(code)
+      || !crypto.timingSafeEqual(crypto.createHash('sha256').update(code).digest(), firstOwnerDigest)) {
+    return res.status(403).json({ error: 'El enlace de activación no es válido.' });
+  }
+  if (typeof password !== 'string' || password.length < 14 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Usa al menos 14 caracteres. La contraseña es demasiado larga si supera 72 bytes.' });
+  }
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    if (Date.now() >= firstOwnerExpires) {
+      return res.status(410).json({ error: 'El enlace de activación venció.' });
+    }
+    const [result] = await pool.execute<ResultSetHeader>(
+      'UPDATE users u JOIN roles r ON r.id = u.role_id SET u.password_hash = ?, u.is_active = 1 WHERE u.email = ? AND u.is_active = 0 AND u.password_hash = ? AND r.is_admin = 1',
+      [passwordHash, firstOwnerEmail, firstOwnerPending],
+    );
+    if (result.affectedRows !== 1) {
+      return res.status(409).json({ error: 'La cuenta ya fue activada o no está disponible.' });
+    }
+    return res.json({ ok: true });
+  } catch {
+    return res.status(503).json({ error: 'No se pudo activar la cuenta. Inténtalo de nuevo.' });
+  }
 });
 
 async function start() {
